@@ -1,6 +1,7 @@
 import { requireAdmin } from '../../../../../lib/adminAuth';
 import { createAdminClient } from '../../../../../lib/supabase/admin';
 import { rowToProduct, productToRow, type ProductRow } from '../../../../../lib/supabase/mappers';
+import { deleteImageByUrl } from '../../../../../lib/storage';
 import { json, readJson, unauthorized } from '../../../_lib/http';
 import { mergeProduct } from '../../../_lib/parsers';
 
@@ -37,6 +38,11 @@ export async function PATCH(req: Request, { params }: RouteContext): Promise<Res
     if (updatedRes.error) throw updatedRes.error;
     if (!updatedRes.data) return json({ error: 'not found' }, 404);
 
+    // Perubahan sudah tersimpan: gambar lama yang digantikan aman dihapus.
+    const previousImage = (existingRes.data as ProductRow).image_url ?? null;
+    const nextImage = (updatedRes.data as ProductRow).image_url ?? null;
+    if (previousImage && previousImage !== nextImage) await deleteImageByUrl(previousImage);
+
     return json(rowToProduct(updatedRes.data as ProductRow));
   } catch (error) {
     console.error('PATCH /api/admin/products/[id] failed:', error);
@@ -50,8 +56,11 @@ export async function DELETE(_req: Request, { params }: RouteContext): Promise<R
 
     const { id } = await params;
     const db = createAdminClient();
+    const currentRes = await db.from('products').select('image_url').eq('id', id).maybeSingle();
     const { error } = await db.from('products').delete().eq('id', id);
     if (error) throw error;
+
+    await deleteImageByUrl(currentRes.data?.image_url ?? null);
 
     return json({ ok: true });
   } catch (error) {

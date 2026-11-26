@@ -139,6 +139,7 @@ export default function AdminSettingsPage() {
         <Section title="Pembayaran">
           <ImageUpload
             layout="compact"
+            folder="qris"
             label="Gambar QRIS"
             value={settings.qris_image_url}
             onChange={(url) =>

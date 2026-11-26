@@ -383,6 +383,7 @@ export function ProductForm({ mode, initial }: { mode: 'create' | 'edit'; initia
       <Card className="p-5 md:p-6">
         <ImageUpload
           label="Gambar produk"
+          folder="produk"
           value={draft.image_url}
           onChange={(url) => set('image_url', url)}
         />

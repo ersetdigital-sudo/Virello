@@ -2,74 +2,41 @@
 
 import React, { useRef, useState } from 'react';
 import { cldImg } from '../../lib/cloudinary';
-import { req } from '../../services/adminApi';
 import { MicroLabel } from './ui';
 
 const ALLOWED_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
 const MAX_BYTES = 2 * 1024 * 1024;
 
-interface SignResponse {
-  cloud_name: string;
-  api_key: string;
-  upload_preset: string;
-  folder: string;
-  timestamp: number;
-  signature: string;
+/** Nama file dari URL gambar (untuk ditampilkan di bawah "QRIS terunggah"). */
+function fileNameOf(url: string): string | null {
+  const last = url.split(/[?#]/)[0]?.split('/').pop();
+  return last ? decodeURIComponent(last) : null;
 }
 
-interface DestroyResponse {
-  api_key: string;
-  timestamp: number;
-  signature: string;
-}
-
-function extractPublicId(url: string): string | null {
-  const marker = '/image/upload/';
-  const idx = url.indexOf(marker);
-  if (idx === -1) return null;
-  const segments = url.slice(idx + marker.length).split('/');
-  if (segments[0]?.includes(',')) segments.shift();
-  if (segments[0] && /^v\d+$/.test(segments[0])) segments.shift();
-  const joined = segments.join('/');
-  if (!joined) return null;
-  return joined.replace(/\.[a-zA-Z0-9]+$/, '');
-}
-
-async function destroyByUrl(url: string, cloudName: string) {
-  const publicId = extractPublicId(url);
-  if (!publicId) return;
-  try {
-    const sig = await req<DestroyResponse>('/api/admin/cloudinary/sign-destroy', {
-      method: 'POST',
-      body: JSON.stringify({ public_id: publicId }),
-    });
-    const body = new URLSearchParams({
-      api_key: sig.api_key,
-      public_id: publicId,
-      timestamp: String(sig.timestamp),
-      signature: sig.signature,
-    });
-    await fetch(`https://api.cloudinary.com/v1_1/${cloudName}/image/destroy`, {
-      method: 'POST',
-      body,
-    });
-  } catch {
-    // gambar lama gagal dihapus tidak boleh memblokir alur utama
-  }
-}
-
+/**
+ * Upload gambar admin -> /api/admin/upload -> Supabase Storage (bucket `images`).
+ * Service key tidak pernah menyentuh browser.
+ *
+ * Gambar lama TIDAK dihapus di sini: API simpan menghapusnya setelah perubahan
+ * berhasil disimpan, jadi membatalkan perubahan tidak membuat gambar aktif hilang.
+ *
+ * `cldImg` hanya menyentuh URL Cloudinary lama; URL Supabase dikembalikan apa adanya.
+ */
 export function ImageUpload({
   value,
   onChange,
   label,
   previewClassName = 'w-40',
   layout = 'default',
+  folder = 'umum',
 }: {
   value?: string | null;
   onChange: (url: string | null) => void;
   label: string;
   previewClassName?: string;
   layout?: 'default' | 'compact';
+  /** Subfolder di bucket (huruf kecil, angka, tanda hubung), mis. "qris" atau "produk". */
+  folder?: string;
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
@@ -88,28 +55,20 @@ export function ImageUpload({
     }
     setBusy(true);
     try {
-      const sign = await req<SignResponse>('/api/admin/cloudinary/sign', {
-        method: 'POST',
-        body: '{}',
-      });
       const form = new FormData();
       form.append('file', file);
-      form.append('api_key', sign.api_key);
-      form.append('timestamp', String(sign.timestamp));
-      form.append('signature', sign.signature);
-      form.append('upload_preset', sign.upload_preset);
-      form.append('folder', sign.folder);
-      const res = await fetch(
-        `https://api.cloudinary.com/v1_1/${sign.cloud_name}/image/upload`,
-        { method: 'POST', body: form },
-      );
-      const data = await res.json().catch(() => null);
-      if (!res.ok || !data?.secure_url) {
-        throw new Error(data?.error?.message ?? 'Upload gagal, coba lagi');
+      form.append('folder', folder);
+
+      const res = await fetch('/api/admin/upload', { method: 'POST', body: form });
+      const data = (await res.json().catch(() => null)) as {
+        url?: string;
+        error?: string;
+      } | null;
+      if (res.status === 401) throw new Error('Sesi habis, silakan login ulang');
+      if (!res.ok || !data?.url) {
+        throw new Error(data?.error ?? 'Upload gagal, coba lagi');
       }
-      const previous = value;
-      onChange(data.secure_url as string);
-      if (previous) void destroyByUrl(previous, sign.cloud_name);
+      onChange(data.url);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Upload gagal, coba lagi');
     } finally {
@@ -119,11 +78,10 @@ export function ImageUpload({
   };
 
   const handleRemove = () => {
-    if (value) void destroyByUrl(value, 'lkx4drmd');
     onChange(null);
   };
 
-  const publicId = value ? extractPublicId(value) : null;
+  const fileName = value ? fileNameOf(value) : null;
 
   const fileInput = (
     <input
@@ -163,7 +121,10 @@ export function ImageUpload({
                   QRIS terunggah
                 </p>
                 <p className="mt-0.5 truncate text-xs text-[#6a6a72]">
-                  {publicId ?? label}
+                  {fileName ?? label}
+                </p>
+                <p className="mt-0.5 text-[11px] text-[#8a8a94]">
+                  Klik Simpan untuk menerapkan.
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
@@ -232,17 +193,7 @@ export function ImageUpload({
             <label className="inline-flex h-9 cursor-pointer items-center justify-center gap-2 rounded-lg border border-[#e0e0e6] bg-white px-3 text-xs font-semibold transition-colors hover:bg-[#f5f5f7]">
               <span className="material-symbols-outlined text-[16px]">swap_horiz</span>
               Ganti gambar
-              <input
-                ref={inputRef}
-                type="file"
-                accept="image/jpeg,image/png,image/webp"
-                className="sr-only"
-                disabled={busy}
-                onChange={(e) => {
-                  const file = e.target.files?.[0];
-                  if (file) void handleFile(file);
-                }}
-              />
+              {fileInput}
             </label>
             <button
               type="button"
@@ -262,17 +213,7 @@ export function ImageUpload({
           </span>
           <span className="text-sm font-semibold">Tarik gambar atau klik untuk unggah</span>
           <span className="text-xs text-[#5c5c66]">JPG, PNG, atau WebP — maksimal 2MB</span>
-          <input
-            ref={inputRef}
-            type="file"
-            accept="image/jpeg,image/png,image/webp"
-            className="sr-only"
-            disabled={busy}
-            onChange={(e) => {
-              const file = e.target.files?.[0];
-              if (file) void handleFile(file);
-            }}
-          />
+          {fileInput}
         </label>
       )}
 

@@ -1,6 +1,7 @@
 import { requireAdmin } from '../../../../lib/adminAuth';
 import { createAdminClient } from '../../../../lib/supabase/admin';
 import { fetchSettings } from '../../../../lib/supabase/mappers';
+import { deleteImageByUrl } from '../../../../lib/storage';
 import { json, readJson, unauthorized } from '../../_lib/http';
 
 export const dynamic = 'force-dynamic';
@@ -33,8 +34,17 @@ export async function PUT(req: Request): Promise<Response> {
     ];
 
     const db = createAdminClient();
+
+    // Catat QRIS lama; baru dihapus SETELAH perubahan tersimpan.
+    // fetchSettings membuka format simpanan (string JSON di dalam jsonb) menjadi nilai biasa.
+    const previousQris = (await fetchSettings(db)).qris_image_url;
+
     const { error } = await db.from('settings').upsert(rows, { onConflict: 'key' });
     if (error) throw error;
+
+    if (typeof previousQris === 'string' && previousQris && previousQris !== qris) {
+      await deleteImageByUrl(previousQris);
+    }
 
     return json({ ok: true });
   } catch (error) {
